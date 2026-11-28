@@ -63,6 +63,8 @@ export interface Config {
     subagentProvider?: Live<string>;
     /** Per-run total-child ceiling for every workflow run. */
     maxTotalAgents?: Live<number>;
+    /** Sub-agents one checkup/review run may run at once; 0 = no limit. */
+    maxConcurrentAgents?: Live<number>;
     /** Role-level model overrides, one per checkup/fix/review role. */
     plannerModel?: Live<string>;
     workerModel?: Live<string>;
@@ -88,6 +90,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     redteamMinLevel: z<"critical" | "major" | "minor", "critical" | "major" | "minor", "volatile-defined">;
     redteamMaxClaims: z<number, number, "volatile-defined">;
     fixMaxRounds: z<number, number, "volatile-defined">;
+    maxConcurrentAgents: z<number, number, "volatile-defined">;
     maxTotalAgents: z<number, number, "volatile">;
     subagentProvider: z<string, string, "volatile">;
     plannerModel: z<string, string, "volatile">;
@@ -100,6 +103,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     redteamMinLevel: z<"critical" | "major" | "minor", "critical" | "major" | "minor", "volatile-defined">;
     redteamMaxClaims: z<number, number, "volatile-defined">;
     fixMaxRounds: z<number, number, "volatile-defined">;
+    maxConcurrentAgents: z<number, number, "volatile-defined">;
     maxTotalAgents: z<number, number, "volatile">;
     subagentProvider: z<string, string, "volatile">;
     plannerModel: z<string, string, "volatile">;

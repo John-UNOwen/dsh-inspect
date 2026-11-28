@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
     var NS = 'dshInspect'
     var LEVELS = ['critical', 'major', 'minor']
     var FIX_ROUNDS_MAX = 20
+    var CONCURRENCY_MAX = 1000
 
     var en = {
       summary: 'Red-team reach, fix rounds, run limits and per-role models for checkup, fix and review.',
@@ -35,6 +36,9 @@ window.__ModuleLoader__.load({
       fixRounds: 'Fix rounds',
       fixRoundsHint: 'Implement-and-check rounds before fix stops and returns what is left (1–20).',
       runsTitle: 'Runs',
+      maxConcurrent: 'Sub-agents at once',
+      maxConcurrentHint:
+        'How many checkers, reviewers, red-team attackers or fix verifiers one run may run at the same time (0 to 1000). 0 = no limit. fix implementers always run one at a time, since they share the working tree.',
       maxTotal: 'Sub-agents per run',
       maxTotalHint:
         "Most sub-agents one checkup, fix or review run may start. Empty = the workflow engine's ceiling. Keep it at or below that ceiling (1000 unless workflow-ptc's maxTotalAgents is raised), or every run fails to start.",
@@ -58,6 +62,7 @@ window.__ModuleLoader__.load({
       invalidNonNegative: 'Enter a whole number of 0 or more.',
       invalidPositive: 'Enter a whole number of 1 or more.',
       invalidRounds: 'Enter a whole number from 1 to 20.',
+      invalidConcurrent: 'Enter a whole number from 0 to 1000.',
       overridden: 'Changed',
       reset: 'Reset',
       unavailable: 'dsh-inspect is not running in the current profile.',
@@ -82,6 +87,8 @@ window.__ModuleLoader__.load({
       fixRounds: '修复轮数',
       fixRoundsHint: 'fix 停止并返回剩余问题前的“实现 + 检查”轮数（1–20）。',
       runsTitle: '运行',
+      maxConcurrent: '同时运行的子代理数',
+      maxConcurrentHint: '一次运行中可同时运行的检查员、复查员、红队攻击者或修复验证员数量（0 到 1000）。0 = 不限。fix 的实现员共用工作区，总是逐个运行。',
       maxTotal: '每次运行的子代理数',
       maxTotalHint:
         '一次 checkup、fix 或 review 最多启动的子代理数。留空 = 工作流引擎上限。不能超过该上限（默认 1000，除非调高 workflow-ptc 的 maxTotalAgents），否则每次运行都无法启动。',
@@ -104,6 +111,7 @@ window.__ModuleLoader__.load({
       invalidNonNegative: '请输入 0 或更大的整数。',
       invalidPositive: '请输入 1 或更大的整数。',
       invalidRounds: '请输入 1 到 20 的整数。',
+      invalidConcurrent: '请输入 0 到 1000 的整数。',
       overridden: '已修改',
       reset: '重置',
       unavailable: '当前 profile 未运行 dsh-inspect。',
@@ -287,6 +295,7 @@ window.__ModuleLoader__.load({
             'section',
             { style: section },
             h('h3', { style: heading }, t('runsTitle')),
+            valueField('maxConcurrent', 'invalidConcurrent', true),
             valueField('maxTotal', 'invalidPositive', true),
             modelField('provider'),
           ),
@@ -312,6 +321,7 @@ window.__ModuleLoader__.load({
         choiceField('redteamMinLevel', LEVELS),
         integerField('redteamMaxClaims', 0, Number.MAX_SAFE_INTEGER),
         integerField('fixMaxRounds', 1, FIX_ROUNDS_MAX),
+        integerField('maxConcurrentAgents', 0, CONCURRENCY_MAX),
         integerField('maxTotalAgents', 1, Number.MAX_SAFE_INTEGER),
         textField('subagentProvider'),
       ].concat(MODEL_FIELDS.map(textField))
@@ -349,6 +359,7 @@ window.__ModuleLoader__.load({
       redteamMinLevel: 'redteamMinLevel',
       maxClaims: 'redteamMaxClaims',
       fixRounds: 'fixMaxRounds',
+      maxConcurrent: 'maxConcurrentAgents',
       maxTotal: 'maxTotalAgents',
       provider: 'subagentProvider',
       checkerModel: 'checkerModel',

@@ -1687,3 +1687,87 @@ test('㉔ lib/types/index.js matches src/index.ts', async () => {
   assert.equal((await fromLib.compactReport(ctx, sample, 'inspect-checkup', { id: 's' }, {})).report,
     (await fromSrc.compactReport(ctx, sample, 'inspect-checkup', { id: 's' }, {})).report, stale)
 })
+
+// ════════════════════════════════════════════════════════════════════════════
+// ㉕ Concurrency: maxConcurrentAgents caps how many sub-agents a checkup or
+//    review run has in flight; 0 (the default) is no limit.
+// ════════════════════════════════════════════════════════════════════════════
+test('㉕ concurrency: the limit caps in-flight sub-agents; no limit runs all at once', async () => {
+  // An agent mock that stays busy for a tick and records how many run together.
+  const meter = () => {
+    const m = { now: 0, peak: 0 }
+    m.busy = (value) => async () => {
+      m.now += 1
+      m.peak = Math.max(m.peak, m.now)
+      await new Promise((r) => setTimeout(r, 5))
+      m.now -= 1
+      return value
+    }
+    return m
+  }
+  const J = (i) => ({ level: 'major', issue: 'J' + i, evidence: 'e' })
+  const run = async (maxConcurrent) => {
+    const checkers = meter()
+    const attackers = meter()
+    const angles = ['a', 'b', 'c', 'd', 'e', 'f']
+    const { result, prompts } = await runScript(SCRIPTS.checkup, {
+      target: 'T', angles, redteamMax: 0, ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
+    }, {
+      checker: angles.map((_, i) => checkers.busy(mk([J(i)]))),
+      merger: [echoMerger],
+      redteam: attackers.busy(V('confirmed')),
+    })
+    return { result, prompts, checkers: checkers.peak, attackers: attackers.peak }
+  }
+
+  const free = await run(undefined)
+  assert.equal(free.checkers, 6, 'no limit: every checker at once')
+  assert.equal(free.attackers, 6, 'no limit: every attacker at once')
+
+  const two = await run(2)
+  assert.equal(two.checkers, 2)
+  assert.equal(two.attackers, 2)
+  assert.equal(promptsOf(two.prompts, 'Red team · ').length, 6, 'every claim is still attacked')
+  assert.deepEqual(issueNames(two.result.issues), issueNames(free.result.issues), 'same result as without the limit')
+
+  const one = await run(1)
+  assert.equal(one.checkers, 1)
+  assert.equal(one.attackers, 1)
+
+  // review: reviewers and fix verifiers are capped too, and a failing child is still null.
+  const reviewers = meter()
+  const verifiers = meter()
+  const fixes = [1, 2, 3, 4].map((i) => ({ level: 'major', issue: 'F' + i }))
+  const rev = await runScript(SCRIPTS.review, { target: 'T', dimensions: ['a', 'b', 'c', 'd'], fixed_issues: fixes, maxConcurrent: 2 }, {
+    reviewer: [reviewers.busy(mk([])), reviewers.busy(mk([])), reviewers.busy(mk([])), reviewers.busy(null)],
+    verifier: verifiers.busy({ status: 'gone', checked: 'ran it', evidence: 'exit 0' }),
+  })
+  assert.equal(reviewers.peak, 2)
+  assert.equal(verifiers.peak, 2)
+  assert.ok(rev.result.report.includes('1 reviewer(s) returned no result'), 'the failed reviewer is counted, not lost')
+})
+
+test('㉕ concurrency: the setting reaches checkup and review live; the engine cap matches its maximum', async () => {
+  const { mod } = await loadPlugin()
+  const live = (value) => ({ value, get() { return this.value } })
+  const cfg = { maxConcurrentAgents: live(0) }
+  const { ctx, defs, requests } = stubContext(() => ({ report: 'r' }))
+  mod.apply(ctx, cfg)
+  const byName = Object.fromEntries(defs.map((d) => [d.name, d]))
+  const exec = { agent: { id: 'p' }, signal: new EventTarget() }
+  await byName.checkup.execute({ target: 'T' }, exec)
+  assert.ok(!('maxConcurrent' in requests[0].args), '0 = no limit is not sent')
+  cfg.maxConcurrentAgents.value = 3
+  await byName.checkup.execute({ target: 'T' }, exec)
+  await byName.fix.execute({ task: 'T' }, exec)
+  await byName.review.execute({ target: 'T' }, exec)
+  assert.deepEqual(requests.slice(1).map((r) => r.args.maxConcurrent ?? null), [3, null, 3], 'checkup and review only')
+  assert.throws(() => mod.apply(stubContext(() => ({})).ctx, { maxConcurrentAgents: 1001 }), /at most 1000/)
+  assert.throws(() => mod.apply(stubContext(() => ({})).ctx, { maxConcurrentAgents: -1 }), /non-negative integer/)
+
+  // The bundle lifts the engine's own limit to the setting's maximum, so the engine never caps a run below it.
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  const engine = patch.match(/- id: workflow-ptc\n(?:[ \t]+.*\n)*?[ \t]+maxConcurrentAgents: (\d+)/)
+  assert.ok(engine, 'cordis.patch.yml sets workflow-ptc maxConcurrentAgents')
+  assert.equal(Number(engine[1]), Number(SRC.match(/const CONCURRENCY_MAX = (\d+)/)[1]))
+})

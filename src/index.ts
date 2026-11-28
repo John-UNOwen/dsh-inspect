@@ -73,6 +73,8 @@ export interface Config {
   subagentProvider?: Live<string>
   /** Per-run total-child ceiling for every workflow run. */
   maxTotalAgents?: Live<number>
+  /** Sub-agents one checkup/review run may run at once; 0 = no limit. */
+  maxConcurrentAgents?: Live<number>
   /** Role-level model overrides, one per checkup/fix/review role. */
   plannerModel?: Live<string>
   workerModel?: Live<string>
@@ -94,6 +96,11 @@ const REDTEAM_MAX_DEFAULT = 6
 const FIX_ROUNDS_DEFAULT = 3
 /** Upper bound for fixMaxRounds: every round is declared as two workflow phases up front. */
 const FIX_ROUNDS_MAX = 20
+/**
+ * Upper bound for maxConcurrentAgents. The bundle sets the workflow engine's
+ * own limit to this value, so the engine never caps a run below the setting.
+ */
+const CONCURRENCY_MAX = 1000
 
 /**
  * Config schema. Every field is `.volatile()`, so dsh offers it for editing
@@ -117,6 +124,12 @@ export const Config = z.object({
     .max(FIX_ROUNDS_MAX)
     .default(FIX_ROUNDS_DEFAULT)
     .description('Fix rounds before fix stops and reports the problems that remain.')
+    .volatile(),
+  maxConcurrentAgents: z.natural()
+    .max(CONCURRENCY_MAX)
+    .default(0)
+    .description('Sub-agents one checkup/review run may run at once (checkers, reviewers, red-team attackers, fix verifiers); 0 = no limit. '
+      + 'fix implementers always run one at a time.')
     .volatile(),
   maxTotalAgents: z.natural()
     .min(1)
@@ -293,6 +306,23 @@ type Issue = {
 // to major; refuted claims are removed but listed in the report with their
 // counter-evidence. No model runs after the red team, so nothing undoes it.
 const SHARED_SCRIPT = String.raw`const RANK = { minor: 0, major: 1, critical: 2 }
+// Sub-agents that may run at once (the maxConcurrentAgents setting); 0 = no limit.
+const LIMIT = typeof args.maxConcurrent === 'number' && args.maxConcurrent > 0 ? args.maxConcurrent : 0
+// parallel() with at most LIMIT thunks in flight: LIMIT lanes take the next
+// thunk until none is left. Each thunk still goes through parallel(), so a
+// failing child is null exactly as before, and results keep their order.
+async function limited(thunks) {
+  if (!LIMIT || thunks.length <= LIMIT) return parallel(thunks)
+  const results = thunks.map(() => null)
+  let next = 0
+  await parallel(Array.from({ length: LIMIT }, () => async () => {
+    while (next < thunks.length) {
+      const i = next++
+      results[i] = (await parallel([thunks[i]]))[0]
+    }
+  }))
+  return results
+}
 const RUBRIC = ${JSON.stringify(RUBRIC)}
 const STRUCTURED = ${JSON.stringify(STRUCTURED)}
 const VERDICT_SCHEMA = ${JSON.stringify(VERDICT_SCHEMA)}
@@ -427,7 +457,7 @@ async function redTeam(items, opts) {
   let results = []
   if (selected.length > 0) {
     phase(opts.phaseTitle)
-    results = await parallel(selected.map(({ it }) => () => agent(attackPrompt(it, opts), {
+    results = await limited(selected.map(({ it }) => () => agent(attackPrompt(it, opts), {
       label: 'Red team · ' + clip(it.issue, 60),
       phase: opts.phaseTitle,
       schema: VERDICT_SCHEMA,
@@ -520,7 +550,7 @@ const REDTEAM_MIN = typeof redteamMinLevel === 'string' ? redteamMinLevel : 'maj
 const ADVERSARIAL = ${JSON.stringify(adversarialBrief('checker'))}
 
 phase('Check')
-const findings = await parallel(ANGLES.map((a) => () => agent(
+const findings = await limited(ANGLES.map((a) => () => agent(
   ADVERSARIAL + '\n\n'
   + 'Target: ' + target
   + (context ? '\nContext: ' + context : '')
@@ -779,7 +809,7 @@ const FIXES = Array.isArray(fixed_issues) ? fixed_issues : []
 const ADVERSARIAL = ${JSON.stringify(adversarialBrief('reviewer'))}
 
 phase('Review')
-const reviews = await parallel(DIMS.map((d) => () => agent(
+const reviews = await limited(DIMS.map((d) => () => agent(
   ADVERSARIAL + '\n\n'
   + 'Deliverable: ' + target
   + (context ? '\nContext: ' + context : '')
@@ -804,7 +834,7 @@ const rt = await redTeam(merge.items, { target, context, max: REDTEAM_MAX, minLe
 let fixChecks = []
 if (FIXES.length > 0) {
   phase('Verify fixes')
-  const results = await parallel(FIXES.map((f) => () => agent(
+  const results = await limited(FIXES.map((f) => () => agent(
     'You are verifying one fix in: ' + target
     + (context ? '\nContext: ' + context : '')
     + '\n\nThe problem that was fixed (' + f.level + '): ' + f.issue
@@ -951,6 +981,8 @@ interface RunSettings {
   redteam: { redteamMax?: number; redteamMinLevel?: RedteamMinLevel }
   /** Fix rounds, or undefined for the script default. */
   fixMaxRounds?: number
+  /** Concurrency args for checkup and review: at most this many sub-agents at once. */
+  concurrency: { maxConcurrent?: number }
 }
 
 /** The value of a config field: a volatile reference is read, a plain value is used as is. */
@@ -1012,12 +1044,20 @@ function resolveSettings(config: Config): () => RunSettings {
     throw new Error(`dsh-inspect: redteamMinLevel must be 'critical', 'major' or 'minor', got: ${JSON.stringify(value)}`)
   })
   const fixMaxRounds = liveField(config.fixMaxRounds, optionalPositiveInt('fixMaxRounds', FIX_ROUNDS_MAX))
+  // 0 and absent both mean no limit, so neither is sent.
+  const maxConcurrent = liveField(config.maxConcurrentAgents, (value) => {
+    if (value === undefined || value === null) return undefined
+    const n = nonNegativeInt(value, 'maxConcurrentAgents')
+    if (n > CONCURRENCY_MAX) throw new Error(`dsh-inspect: maxConcurrentAgents must be at most ${CONCURRENCY_MAX}`)
+    return n === 0 ? undefined : n
+  })
   return () => {
     const provider = subagentProvider()
     const total = maxTotalAgents()
     const max = redteamMax()
     const minLevel = redteamMinLevel()
     const rounds = fixMaxRounds()
+    const concurrent = maxConcurrent()
     const roleModels: Record<string, string> = {}
     for (const [field, read] of models) {
       const model = read()
@@ -1034,6 +1074,7 @@ function resolveSettings(config: Config): () => RunSettings {
         ...(minLevel !== undefined ? { redteamMinLevel: minLevel } : {}),
       },
       ...(rounds !== undefined ? { fixMaxRounds: rounds } : {}),
+      concurrency: concurrent !== undefined ? { maxConcurrent: concurrent } : {},
     }
   }
 }
@@ -1150,6 +1191,7 @@ export function apply(ctx: Context, config: Config = {}) {
           target,
           ...(angles.length > 0 ? { angles } : {}),
           ...run.redteam,
+          ...run.concurrency,
           ...(args.context !== undefined ? { context: String(args.context) } : {}),
           ...(Object.keys(run.models).length > 0 ? { models: run.models } : {}),
         },
@@ -1270,6 +1312,7 @@ export function apply(ctx: Context, config: Config = {}) {
           target,
           ...(dims.length > 0 ? { dimensions: dims } : {}),
           ...run.redteam,
+          ...run.concurrency,
           ...(args.context !== undefined ? { context: String(args.context) } : {}),
           ...(fixedIssues !== undefined ? { fixed_issues: fixedIssues } : {}),
           ...(Object.keys(run.models).length > 0 ? { models: run.models } : {}),

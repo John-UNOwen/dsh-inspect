@@ -9,14 +9,17 @@
 # `workflow-ptc` row (each preset carries its own, isolated engine that a
 # host-mounted plugin cannot see), so it is re-enabled here. Its config is
 # replaced wholesale, so the shipped `provider: spawn` is restated.
-# `maxConcurrentAgents: 1` runs checkup/fix/review sub-agents one at a time;
-# 0 = engine default (CPU cores - 2, max 16).
+#
+# How many sub-agents run at once is dsh-inspect's own `maxConcurrentAgents`
+# setting (Plugins page; default 0 = no limit), which applies without a
+# restart. The engine's limit is raised to 1000 so it never caps a run below
+# that setting; the engine's own default (0) would mean CPU cores - 2, max 16.
 
 - id: workflow-ptc
   disabled: false
   config:
     provider: spawn
-    maxConcurrentAgents: 1
+    maxConcurrentAgents: 1000
 
 - insert:
     - id: dsh-inspect
